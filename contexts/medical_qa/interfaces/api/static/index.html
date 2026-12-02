@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>杏林 · 大健康知识问答</title>
+<meta name="description" content="面向健康咨询人员的内部知识问答工具：自然语言提问，回答标注依据状态与来源。" />
+<link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+<div class="app">
+  <aside class="rail">
+    <div class="brand">
+      <span class="mark" aria-hidden="true">杏</span>
+      <div>
+        <h1>杏林</h1>
+        <p>大健康知识问答</p>
+      </div>
+    </div>
+
+    <div class="status-line" id="railStatus">
+      <span class="dot off" id="railDot"></span>
+      <span id="railStatusText">服务状态检查中…</span>
+    </div>
+
+    <nav class="rail-block" aria-label="问答能力">
+      <h2>能问什么</h2>
+      <ul class="caps" id="capList">
+        <li class="placeholder">加载中…</li>
+      </ul>
+    </nav>
+
+    <div class="rail-block">
+      <h2>最近提问</h2>
+      <ul class="history" id="historyList">
+        <li class="placeholder">暂无记录</li>
+      </ul>
+    </div>
+  </aside>
+
+  <main class="main">
+    <div class="topbar">
+      <div class="topbar-left">
+        <span class="dot off" id="barDot"></span>
+        <span id="barText">服务状态检查中…</span>
+        <span class="sep" aria-hidden="true">·</span>
+        <span id="barKnowledge" class="muted"></span>
+      </div>
+      <button type="button" class="ghost" id="newSession">新会话</button>
+    </div>
+
+    <section class="thread" id="thread" aria-live="polite">
+      <div class="thread-inner" id="threadInner">
+        <div class="empty" id="empty">
+          <h2>把客户的问题直接交给系统</h2>
+          <p>支持自然语言提问，覆盖亚健康状态、症状、饮食宜忌、保健品、检查等 18 类固定查询与开放式咨询。回答会标注依据状态、提示与可追溯来源，供你审核后再答复客户。</p>
+          <div class="chips" id="exampleChips"></div>
+        </div>
+      </div>
+    </section>
+
+    <form class="composer" id="composer" autocomplete="off">
+      <div class="composer-inner">
+        <label class="sr-only" for="input">输入健康咨询问题</label>
+        <textarea id="input" rows="1" maxlength="500"
+          placeholder="例如：百日咳有哪些症状？"></textarea>
+        <div class="composer-row">
+          <span class="hint">Enter 发送 · Shift + Enter 换行 · 最多 500 字</span>
+          <button type="submit" class="send" id="send" disabled>发送</button>
+        </div>
+      </div>
+      <p class="composer-note">回答仅作为健康信息参考，不构成诊断或处方建议，需由咨询人员审核后使用。</p>
+    </form>
+  </main>
+</div>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+<script src="/static/app.js"></script>
+</body>
+</html>

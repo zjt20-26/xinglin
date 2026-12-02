@@ -1,0 +1,31 @@
+# ---- Web / API ----
+fastapi>=0.115
+uvicorn[standard]>=0.30
+pydantic>=2.7
+pydantic-settings>=2.3
+python-dotenv>=1.0
+
+# ---- LangChain 全家桶 ----
+langchain-core>=0.3
+langchain-openai>=0.2
+langchain-huggingface>=0.1
+langchain-milvus>=0.1
+langgraph>=0.2
+
+# ---- 知识图谱 ----
+neo4j>=5.20
+
+# ---- 向量库 / 向量模型 ----
+pymilvus>=2.4
+milvus-lite>=2.4
+sentence-transformers>=3.0
+
+# ---- 文档解析 ----
+# PDF 解析：pypdf 作为兜底，PyMuPDF 为主（对老式 CID 字体还原能力更强）
+pypdf>=4.2
+pymupdf>=1.24
+
+# ---- 测试 ----
+pytest>=8.0
+pytest-asyncio>=0.23
+httpx>=0.27

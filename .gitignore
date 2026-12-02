@@ -1,0 +1,26 @@
+# ---- Python ----
+__pycache__/
+*.py[cod]
+.venv/
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# ---- 密钥与本地配置 ----
+.env
+.env.local
+
+# ---- 运行期数据 ----
+*.log
+logs/
+milvus_agent.db/
+data/processed/
+
+# ---- 模型权重（体积大，按需复制）----
+models/*/
+
+# ---- 编辑器 ----
+.idea/
+.vscode/
+.DS_Store
