@@ -12,12 +12,23 @@ from typing import Optional
 
 from pydantic import BaseModel, Field
 
+from contexts.medical_qa.application.agent.memory import (
+    fallback_rewrite,
+    format_history,
+    looks_like_followup,
+    normalize_history,
+)
 from contexts.medical_qa.application.agent.prompts import (
     CLASSIFIER_SYSTEM,
     GENERATOR_SYSTEM,
     GENERATOR_USER,
+    GENERATOR_USER_WITH_HISTORY,
+    REVISER_SYSTEM,
+    REVISER_USER,
     REWRITE_SYSTEM,
     REWRITE_USER,
+    STANDALONE_SYSTEM,
+    STANDALONE_USER,
     VERIFIER_SYSTEM,
     VERIFIER_USER,
 )
@@ -29,9 +40,11 @@ from contexts.medical_qa.domain.differential import (
 )
 from contexts.medical_qa.domain.entities import Evidence
 from contexts.medical_qa.domain.intents import (
+    EAT_INTENT_KEYS,
     INTENTS,
     PROPERTY_LABELS,
     get_intent,
+    looks_like_drug_question,
     resolve_eat_intent,
 )
 from contexts.medical_qa.domain.services import (
@@ -68,6 +81,9 @@ _INVALID_PATTERNS = (
 )
 _INVALID_RE = re.compile("|".join(_INVALID_PATTERNS), re.IGNORECASE)
 
+#: 「某句缺依据」提示的前缀。修订通过后要把它撤掉，否则会出现"已通过校验 + 提示某句无依据"的自相矛盾。
+_UNSUPPORTED_PREFIX = "以下内容在现有资料中未能直接找到依据"
+
 
 class IntentDecision(BaseModel):
     """意图识别结构化输出。"""
@@ -88,6 +104,12 @@ class RewriteResult(BaseModel):
     queries: list[str] = Field(default_factory=list)
 
 
+class StandaloneResult(BaseModel):
+    """多轮追问改写结果（独立问句）。"""
+
+    question: str = Field(default="", description="补全主语后的独立问句")
+
+
 @dataclass
 class QANodes:
     """节点集合（依赖通过构造注入，便于测试替换）。"""
@@ -103,7 +125,6 @@ class QANodes:
         self._risk = RiskAdvisor()
         self._composer = AnswerComposer()
         self._llm = None
-        self._symptom_matcher = None
 
     # ---------------- LLM ----------------
     def _model(self, temperature: float = 0.2):
@@ -123,12 +144,41 @@ class QANodes:
             logger.warning("LLM 不可用: %s", exc)
             return None
 
+    # ================= 0. 短期记忆：追问消解 =================
+    def resolve_question(self, question: str, history: Optional[list[dict[str, str]]] = None) -> str:
+        """把依赖上文的追问（"那它不能吃什么"）改写成独立问句。
+
+        只在「有上文 + 看着像追问」时才动 LLM，完整问句直接返回，省一次调用。
+        改写失败用确定性拼接兜底，绝不让问答失败。
+        """
+        turns = normalize_history(history)
+        if not turns or not looks_like_followup(question):
+            return question
+        model = self._llm_or_none(0.0)
+        if model is not None:
+            try:
+                structured = model.with_structured_output(StandaloneResult)
+                result = structured.invoke(
+                    [
+                        ("system", STANDALONE_SYSTEM),
+                        ("user", STANDALONE_USER.format(history=format_history(turns), question=question)),
+                    ]
+                )
+                text = (result.question or "").strip()
+                if 0 < len(text) <= 200:
+                    return text
+            except Exception as exc:
+                logger.warning("追问改写失败（改用拼接兜底）: %s", exc)
+        return fallback_rewrite(question, turns)
+
     # ================= 1. 安全拦截 =================
     def guard(self, state: QAState) -> dict:
         question = state.get("question", "")
+        raw_question = state.get("raw_question", "") or question
         steps = list(state.get("steps", []))
         language = "中文"
-        if _INVALID_RE.search(question):
+        # 原话与改写后的问句都要查：不能让"改写"把非法指令洗成正常问题
+        if _INVALID_RE.search(question) or (raw_question != question and _INVALID_RE.search(raw_question)):
             steps.append("guard:blocked")
             return {
                 "steps": steps,
@@ -243,17 +293,30 @@ class QANodes:
 
     @staticmethod
     def _guess_intent_by_keywords(question: str, subject_raw: str) -> str:
+        """无 LLM 时的意图兜底：先排除「药物问题被吃字劫持」，再按关键词打分。"""
         text = question.replace(" ", "")
-        # 饮食类先按业务规则判
-        if any(k in text for k in ("吃", "食物", "饮食", "食谱")):
-            if any(k in text for k in ("症状", "表现")) is False:
-                return resolve_eat_intent(text)
+        is_drug = looks_like_drug_question(text)
+        # D1：饮食分支只在「不是药物问题」时才进得去。
+        # 「孕妇感冒能吃什么药」「一次吃了 20 片安定怎么办」都必须判药物，不能判宜吃食品。
+        if (
+            not is_drug
+            and any(k in text for k in ("吃", "食物", "饮食", "食谱"))
+            and not any(k in text for k in ("症状", "表现"))
+        ):
+            return resolve_eat_intent(text)
+
         best_key, best_score = "", 0
         for it in INTENTS.values():
+            # 已经确定是药物问题，就不让饮食类意图再来抢（否则「吃什么」仍会把分数拉过去）
+            if is_drug and it.key in EAT_INTENT_KEYS:
+                continue
             score = sum(1 for kw in it.keywords if kw in text)
             if score > best_score:
                 best_key, best_score = it.key, score
-        return best_key if best_score >= 1 else ""
+        if best_key:
+            return best_key
+        # 没有任何关键词命中但明显在问药（如「阿莫西林和头孢能一起吃吗」）→ 药物意图
+        return "disease_drug" if is_drug else ""
 
     #: 需要从主语尾部剔除的疑问/修饰成分
     _TAIL_NOISE = (
@@ -343,6 +406,10 @@ class QANodes:
             logger.warning("固定类型查询失败: %s", exc)
             evidence = Evidence(subject=subject)
 
+        # 「文献兜底」的判定口径必须是"图谱完全没给东西"，而不能只看 items：
+        # 属性型意图（病因/预防/简介）本来就没有 items，只有 properties，
+        # 多路召回补上文献后会被误判成降级（曾出现 F03/F05/F06 明明是 ok 却报 degraded）。
+        graph_empty = not evidence.items and not any(evidence.properties.values())
         draft = self._composer.compose(intent, subject, evidence.items, self._profile(evidence))
         steps.append(f"fixed:{intent.key}→{len(evidence.items)}项")
         return {
@@ -351,7 +418,7 @@ class QANodes:
             "draft_text": draft,
             "steps": steps,
             "errors": errors,
-            "degraded": state.get("degraded", False) or (not evidence.items and bool(evidence.literature)),
+            "degraded": state.get("degraded", False) or (graph_empty and bool(evidence.literature)),
         }
 
     # ================= 3.5 症状群 → 候选病 =================
@@ -482,12 +549,15 @@ class QANodes:
         model = self._llm_or_none(0.2)
         if model is not None:
             try:
-                resp = model.invoke(
-                    [
-                        ("system", GENERATOR_SYSTEM),
-                        ("user", GENERATOR_USER.format(question=question, evidence=self.format_evidence(evidence))),
-                    ]
+                # 有上文时把最近几轮带上，保持回答连贯；材料仍是唯一事实依据
+                context = format_history(state.get("history") or [])
+                material = self.format_evidence(evidence)
+                user_prompt = (
+                    GENERATOR_USER_WITH_HISTORY.format(history=context, question=question, evidence=material)
+                    if context
+                    else GENERATOR_USER.format(question=question, evidence=material)
                 )
+                resp = model.invoke([("system", GENERATOR_SYSTEM), ("user", user_prompt)])
                 text = str(resp.content).strip()
                 if text:
                     steps.append("generate:llm")
@@ -506,9 +576,12 @@ class QANodes:
         steps = list(state.get("steps", []))
         errors = list(state.get("errors", []))
         caveats = list(state.get("caveats", []))
+        #: 本轮审核结论（ReAct 的 Reason）：交给 revise 作为修订目标。空表示"没有具体问题"
+        critique: list[str] = []
 
         if not text or evidence.is_empty():
-            return {"grounded": False, "coverage": 0.0, "caveats": caveats, "steps": steps}
+            # 没有任何证据时重写也不会变好（模型只能编），因此不给修订意见，直接收口
+            return {"grounded": False, "coverage": 0.0, "caveats": caveats, "steps": steps, "critique": []}
 
         grounded, coverage = self._checker.evaluate(text, evidence)
 
@@ -538,7 +611,8 @@ class QANodes:
                     unsupported = self._hedge.filter_claims(result.unsupported)
                     if unsupported:
                         grounded = False
-                        caveats.append("以下内容在现有资料中未能直接找到依据：" + "；".join(unsupported[:3]))
+                        critique = unsupported[:5]
+                        caveats.append(_UNSUPPORTED_PREFIX + "：" + "；".join(unsupported[:3]))
                         steps.append("verify:llm_unsupported")
                     else:
                         steps.append("verify:hedge_exempted")
@@ -549,11 +623,147 @@ class QANodes:
         elif model is not None and not claims:
             steps.append("verify:no_claims")
 
+        # 修订后重新通过校验：撤掉上一轮留下的"某句无依据"提示，避免自相矛盾
+        if grounded:
+            caveats = [c for c in caveats if not str(c).startswith(_UNSUPPORTED_PREFIX)]
+
         if not grounded and not caveats:
             caveats.append("回答中的部分内容缺少直接依据，请结合专业意见判断。")
 
+        # 启发式覆盖率不足（没拿到 LLM 的具体清单）时，也要给出一个可执行的修订目标，
+        # 否则 revise 无从下手；这条意见很泛，所以 route_after_verify 只允许它触发一轮修订。
+        if not grounded and not critique:
+            critique = ["回答中有材料未直接支持的内容，请只保留材料里明确出现的信息"]
+
         steps.append(f"verify:grounded={grounded},coverage={coverage}")
-        return {"grounded": grounded, "coverage": coverage, "caveats": caveats, "steps": steps, "errors": errors}
+        return {
+            "grounded": grounded,
+            "coverage": coverage,
+            "caveats": caveats,
+            "critique": critique,
+            "steps": steps,
+            "errors": errors,
+        }
+
+    # ================= 7.5 依据修订（ReAct 的 Act） =================
+    def revise(self, state: QAState) -> dict:
+        """按审核意见修订回答；必要时先补检索，再重写。
+
+        对应 ReAct 的一轮循环：
+        - Reason：上一节点 ``verify`` 给出 ``critique``（哪些断言无依据）；
+        - Act：本节点决定动作——证据太薄就先补检索，然后带着审核意见重写；
+        - Observation：回到 ``verify`` 再核一遍，直到通过或达到 ``REACT_MAX_ROUNDS``。
+
+        任何一步失败都不抛异常：LLM 不可用时用确定性删句兜底，保证"至少不再照念错话"。
+        """
+        round_no = int(state.get("verify_round", 0)) + 1
+        critique = [c for c in (state.get("critique") or []) if c][:5]
+        evidence: Evidence = state.get("evidence") or Evidence()
+        question = state.get("question", "")
+        draft = state.get("answer_text", "") or state.get("draft_text", "")
+        steps = list(state.get("steps", []))
+        errors = list(state.get("errors", []))
+
+        # ---- Act 1：只在首轮补检索（其余轮次的意见是措辞问题，不是证据问题）
+        if round_no == 1 and self._needs_more_evidence(evidence):
+            queries = self._revision_queries(state)
+            try:
+                extra = self.builder.search_literature_multi(
+                    queries, top_k=self.settings.retrieval_top_k
+                )
+                known = {c.chunk_id for c in evidence.literature}
+                fresh = [c for c in extra if c.chunk_id not in known]
+                if fresh:
+                    evidence.literature = list(evidence.literature) + fresh
+                    if not evidence.items and not evidence.properties.values():
+                        evidence.literature_as_support = False
+                    steps.append(f"revise:retrieve(+{len(fresh)})")
+                else:
+                    steps.append("revise:retrieve(0)")
+            except Exception as exc:  # 补检索失败不影响修订本身
+                logger.warning("修订补检索失败: %s", exc)
+                errors.append(f"revise_retrieve:{type(exc).__name__}")
+
+        # ---- Act 2：带着审核意见重写
+        text = ""
+        model = self._llm_or_none(0.0)
+        if model is None:
+            steps.append("revise:llm_unavailable")
+        if model is not None and not evidence.is_empty():
+            try:
+                resp = model.invoke(
+                    [
+                        ("system", REVISER_SYSTEM),
+                        (
+                            "user",
+                            REVISER_USER.format(
+                                question=question,
+                                evidence=self.format_evidence(evidence)[:3000],
+                                draft=draft[:1200],
+                                critique="\n".join(f"- {c}" for c in critique) or "- 无具体条目，请整体收紧",
+                            ),
+                        ),
+                    ]
+                )
+                text = str(resp.content).strip()
+                if text:
+                    steps.append("revise:llm")
+            except Exception as exc:
+                logger.warning("修订生成失败，改用删句兜底: %s", exc)
+                errors.append(f"revise:{type(exc).__name__}")
+
+        if not text:
+            text = self._strip_claims(draft, critique)
+            steps.append("revise:template")
+
+        stalled = text.strip() == (draft or "").strip()
+        if stalled:
+            steps.append("revise:stalled")
+        steps.append(f"revise:round{round_no}")
+        return {
+            "answer_text": text,
+            "evidence": evidence,
+            "verify_round": round_no,
+            "stalled": stalled,
+            "steps": steps,
+            "errors": errors,
+        }
+
+    def _needs_more_evidence(self, evidence: Evidence) -> bool:
+        """证据是否薄到值得再检索一次（有图谱事实时通常不需要）。"""
+        if evidence.is_empty():
+            return False
+        if evidence.items or any(evidence.properties.values()):
+            return False
+        return len(evidence.literature) < 3
+
+    def _revision_queries(self, state: QAState) -> list[str]:
+        """补检索用的查询：主体 + 原始问题，不求花哨，只求覆盖。"""
+        subject = state.get("subject") or ""
+        question = state.get("question", "")
+        queries = [q for q in (subject, f"{subject} 临床表现" if subject else "", question) if q]
+        return list(dict.fromkeys(queries))[:3]
+
+    @staticmethod
+    def _strip_claims(text: str, claims: list[str]) -> str:
+        """确定性兜底：删掉含无依据断言的句子。
+
+        LLM 不可用时不能"原样照念"被审核点名的内容，因此退化为按句删除；
+        删完什么都不剩时，改为如实说明未涵盖，而不是把问题原句再抛回去。
+        """
+        text = (text or "").strip()
+        if not text:
+            return INSUFFICIENT_NOTE
+        if not claims:
+            return text
+        needles = [c.strip()[:12] for c in claims if c and c.strip()]
+        sentences = re.split(r"(?<=[。；！？\n])", text)
+        kept = [s for s in sentences if not any(n and n in s for n in needles)]
+        merged = "".join(kept).strip()
+        if not merged:
+            # 整段都是无依据内容：如实说未涵盖，比留空或照念都强
+            return "现有资料未涵盖该部分内容，建议咨询专业医生。"
+        return merged
 
     # ================= 8. 收口 =================
     def finalize(self, state: QAState) -> dict:
@@ -569,6 +779,11 @@ class QANodes:
         if evidence.is_empty() and not text:
             text = INSUFFICIENT_NOTE
 
+        # D6：急症兜底——先给「立即就医 / 拨打 120」，再谈知识，且与证据是否充分无关
+        emergency = self._risk.emergency_note(state.get("question", ""))
+        if emergency:
+            steps.append("finalize:emergency_note")
+
         if self._risk.needs_boundary_note(state.get("question", ""), text):
             caveats.append(RISK_NOTE)
 
@@ -576,6 +791,8 @@ class QANodes:
             caveats.append("本回答依据有限，不建议作为确定结论使用。")
 
         body = AnswerComposer.truncate(text)
+        if emergency:
+            body = emergency + "\n\n" + body
         if caveats:
             body = body + "\n\n" + "\n".join(f"提示：{c}" for c in dict.fromkeys(caveats))
         body = body + "\n\n" + DISCLAIMER
@@ -584,6 +801,7 @@ class QANodes:
             evidence,
             grounded=bool(state.get("grounded", False)),
             degraded=degraded,
+            answer_text=text,
         )
         citations = [c.as_dict() for c in build_citations(evidence)]
 
@@ -598,7 +816,44 @@ class QANodes:
                 "citations": citations,
                 "degraded": degraded,
                 "queries": state.get("queries", []),
+                # 召回明细：供调试接口与评估脚本还原「依据了什么」（不进对外契约）
+                "evidence": self._evidence_digest(evidence),
             },
+        }
+
+    @staticmethod
+    def _evidence_digest(evidence: Evidence, max_items: int = 20, max_lit: int = 8) -> dict:
+        """把证据压成可序列化摘要，避免把 chunk 全文塞进响应。"""
+        graph: list[dict] = []
+        for item in evidence.items[:max_items]:
+            entry: dict = {
+                "name": item.name,
+                "type": item.type.value,
+                "relation": item.relation,
+                "relation_label": item.relation_label,
+            }
+            matched = (item.extra or {}).get("matched")
+            if matched:
+                entry["matched"] = list(matched)[:8]
+            graph.append(entry)
+        return {
+            "subject": evidence.subject or "",
+            "graph": graph,
+            "properties": dict(list(evidence.properties.items())[:10]),
+            "literature": [
+                {
+                    "title": chunk.title,
+                    "page": chunk.page,
+                    "score": round(float(chunk.score), 4),
+                    "snippet": chunk.content[:120].replace("\n", " "),
+                }
+                for chunk in evidence.literature[:max_lit]
+            ],
+            "counts": {"graph": len(evidence.items), "literature": len(evidence.literature)},
+            # 召回轨迹：走了哪几路、每路命中多少、耗时、是否失败。
+            # 前端「来源」与评估表的"召回来源"列都从这里取，不再靠猜。
+            "recall": evidence.recall.as_dict() if evidence.recall else None,
+            "literature_as_support": evidence.literature_as_support,
         }
 
     # ================= 工具方法 =================
@@ -624,6 +879,9 @@ class QANodes:
                 blocks.append(f"{label}：{'、'.join(names)}")
         for i, chunk in enumerate(evidence.literature[:max_lit], start=1):
             blocks.append(f"资料{i}《{chunk.title}》第{chunk.page}页：{chunk.content[:400]}")
+        if evidence.literature and evidence.literature_as_support:
+            # 图谱已给出权威事实时，文献只用于解释背景，不得反客为主（避免答非所问）
+            blocks.append("（以上文献仅作背景补充；与图谱事实冲突时，一律以图谱为准。）")
         return "\n".join(blocks)
 
     @staticmethod

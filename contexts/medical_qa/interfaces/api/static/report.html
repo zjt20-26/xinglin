@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>我的后台 · 杏林大健康 AI 问答</title>
+<script>(function(){try{var m=localStorage.getItem("xl:theme")||"auto";var d=m==="dark"||(m==="auto"&&window.matchMedia("(prefers-color-scheme: dark)").matches);document.documentElement.setAttribute("data-theme",d?"dark":"light");document.documentElement.setAttribute("data-theme-mode",m);}catch(e){}})();</script>
+<link rel="stylesheet" href="/static/styles.css">
+</head>
+<body class="console">
+  <header class="console-bar">
+    <div class="console-brand">
+      <span class="auth-mark small">杏</span>
+      <strong>我的后台</strong>
+      <a class="btn-back" href="/"><span aria-hidden="true">←</span> 返回咨询台</a>
+    </div>
+    <div class="console-user">
+      <span id="whoami" class="muted">—</span>
+      <button id="logout" class="btn-ghost" type="button">退出</button>
+    </div>
+  </header>
+
+  <div class="console-layout">
+    <nav class="console-nav" aria-label="个人后台导航">
+      <p class="nav-group">运营分析</p>
+      <button type="button" class="nav-item" data-section="report">统计报表</button>
+
+      <p class="nav-group">我的数据</p>
+      <button type="button" class="nav-item" data-section="questions">最近提问</button>
+      <button type="button" class="nav-item" data-section="gaps">资料缺口</button>
+
+      <p class="nav-group">问答参考</p>
+      <button type="button" class="nav-item" data-section="caps">能问什么</button>
+
+      <div class="console-account">
+        <button type="button" class="nav-item" data-theme-toggle>◐ 跟随系统</button>
+        <button type="button" class="nav-item" data-section="account">账号设置</button>
+      </div>
+    </nav>
+
+    <main class="console-main">
+      <section class="section" id="sec-report" hidden>
+        <div class="section-head">
+          <div>
+            <h1>统计报表</h1>
+            <p class="muted">访问量、提问量、点赞 / 踩、高频问题与异常回答。本页只读，不能修改检索配置或知识库。</p>
+          </div>
+          <button id="refreshReport" class="btn-ghost" type="button">刷新</button>
+        </div>
+        <div class="readonly-banner">
+          <span><strong>只读。</strong>这里没有任何写操作；回答有问题请回咨询台，在答案下方点「回答有误？上报」。</span>
+        </div>
+
+        <div class="panel">
+          <div class="panel-head">
+            <h2>核心指标</h2>
+            <span class="muted" id="generated"></span>
+          </div>
+          <div id="kpi" class="kpi-grid"><p class="muted">加载中…</p></div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-head">
+            <h2>近 7 天访问 / 提问</h2>
+            <span class="muted" id="scopeHint"></span>
+          </div>
+          <div id="trend"></div>
+        </div>
+
+        <div class="grid-2">
+          <div class="panel">
+            <h2>高频问题 Top 10</h2>
+            <div id="questions"></div>
+          </div>
+          <div class="panel">
+            <h2>问题分布（按能力）</h2>
+            <div id="intents"></div>
+          </div>
+        </div>
+
+        <div class="panel">
+          <h2>回答反馈（有用 / 没用）</h2>
+          <div id="votes"></div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-head">
+            <h2>我的异常回答</h2>
+            <span class="muted">仅显示你本人依据不足 / 降级 / 失败的回答</span>
+          </div>
+          <div class="table-wrap">
+            <table class="table" id="abnormalTable">
+              <thead><tr><th>时间</th><th>问题</th><th>状态</th><th>意图</th><th>说明</th></tr></thead>
+              <tbody><tr><td colspan="5" class="muted">加载中…</td></tr></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-head">
+            <h2>回答有误上报 <span class="muted" id="reportCount"></span></h2>
+            <span class="muted">来自「回答有误？上报」；与资料缺口分开统计，用于改进回答质量</span>
+          </div>
+          <div class="table-wrap">
+            <table class="table" id="reportTable">
+              <thead><tr><th>时间</th><th>问题</th><th>说明</th><th>账号</th></tr></thead>
+              <tbody><tr><td colspan="4" class="muted">加载中…</td></tr></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <section class="section" id="sec-questions" hidden>
+        <div class="section-head">
+          <div>
+            <h1>最近提问</h1>
+            <p class="muted">你最近问过的问题，按时间倒序；点一行可以直接带着这个问题回咨询台。</p>
+          </div>
+          <button id="refreshQuestions" class="btn-ghost" type="button">刷新</button>
+        </div>
+        <div class="panel">
+          <div class="table-wrap">
+            <table class="table" id="questionTable">
+              <thead><tr><th>时间</th><th>问题</th><th>所属会话</th></tr></thead>
+              <tbody><tr><td colspan="3" class="muted">加载中…</td></tr></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <section class="section" id="sec-gaps" hidden>
+        <div class="section-head">
+          <div>
+            <h1>资料缺口</h1>
+            <p class="muted">没答上来 / 依据不足的问题会自动归集到这里，交给知识维护员补资料；补齐后由维护员归档。</p>
+          </div>
+          <div class="inline-actions">
+            <label class="check"><input id="gapShowResolved" type="checkbox"> 显示已归档</label>
+            <button id="refreshGaps" class="btn-ghost" type="button">刷新</button>
+          </div>
+        </div>
+        <div class="panel">
+          <div class="table-wrap">
+            <table class="table" id="gapTable">
+              <thead><tr><th>最近出现</th><th>问题</th><th>次数</th><th>来源</th><th>状态</th><th>操作</th></tr></thead>
+              <tbody><tr><td colspan="6" class="muted">加载中…</td></tr></tbody>
+            </table>
+          </div>
+          <p id="gapHint" class="hint" role="status"></p>
+        </div>
+      </section>
+
+      <section class="section" id="sec-caps" hidden>
+        <div class="section-head">
+          <div>
+            <h1>能问什么</h1>
+            <p class="muted">系统支持的固定问答与示例问法；点一条示例可直接带着问题回咨询台。</p>
+          </div>
+          <button id="refreshCaps" class="btn-ghost" type="button">刷新</button>
+        </div>
+        <div class="panel">
+          <div id="capGroups"><p class="muted">加载中…</p></div>
+        </div>
+      </section>
+
+      <section class="section" id="sec-account" hidden></section>
+    </main>
+  </div>
+
+  <div id="toast" class="toast" role="status"></div>
+  <script src="/static/theme.js"></script>
+  <script src="/static/console.js"></script>
+  <script src="/static/charts.js"></script>
+  <script src="/static/report.js"></script>
+</body>
+</html>

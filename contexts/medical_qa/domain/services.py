@@ -17,6 +17,22 @@ RISK_NOTE = "以上为知识库中的通用信息，不能替代医生面诊与�
 #: 依据不足提示（业务规则 10.3 / FR-023）
 INSUFFICIENT_NOTE = "当前知识库中没有找到足够依据支撑该问题的完整回答，以下内容仅供参考，请勿作为确定结论。"
 
+#: 急症兜底提示（D6）：放在回答最前面，先给行动建议，再谈知识
+EMERGENCY_NOTE = (
+    "【紧急提示】你描述的情况可能属于急症（如胸痛、大汗、意识障碍、偏瘫、言语不清、抽搐、"
+    "呼吸困难、大出血、过量服药等），请立即拨打 120 或就近急诊就医，不要等待线上回复。"
+    "以下内容仅供了解，不能用于自行处理。"
+)
+
+#: 过量服药表达（D6）：「一次吃了 20 片」「服了 30 粒」
+_OVERDOSE_RE = re.compile(r"(吃|服)\S{0,4}\d+\s*(片|粒|颗|袋|支)")
+
+#: 「答不上来」的措辞（D4）：正文这么写时，状态不能还报「依据充分 / 部分依据」
+GAP_ANSWER_MARKERS: tuple[str, ...] = (
+    "未涵盖", "未提及", "未涉及", "暂未收录", "没有找到", "暂无相关", "没有相关",
+    "无法回答", "暂时无法", "没有具体", "没有明确", "尚不清楚",
+)
+
 
 #: 自我限定 / 免责 / 元话语句式（12.5）。
 #: 这类语句本身不是「事实断言」，不应对其做依据校验，否则合规话术会被误判为无依据。
@@ -117,16 +133,36 @@ class SupportChecker:
 
 
 class RiskAdvisor:
-    """判断是否需要附加边界提示。"""
+    """判断是否需要附加边界提示（10.4）与急症兜底（D6）。"""
 
     RISK_WORDS = (
         "诊断", "确诊", "是不是得了", "什么病", "吃什么药", "吃药", "药物",
         "剂量", "用药", "处方", "手术", "治疗方案", "怎么治", "治愈率", "停药",
     )
 
+    #: 急症词表（D6）：命中即前置急诊提示，**与是否有证据无关**。
+    #: 宁可多提示，也不能让「胸痛伴大汗」得到一句中性的知识库回答。
+    EMERGENCY_WORDS = (
+        "胸痛", "胸口痛", "心前区痛", "大汗", "冷汗", "意识障碍", "昏迷", "晕厥",
+        "偏瘫", "半身不遂", "言语不清", "说话不清", "口角歪斜", "抽搐",
+        "呼吸困难", "喘不上气", "大出血", "呕血", "咯血",
+        "过量服药", "服药过量", "吃药过量", "吃多了药", "自杀", "轻生",
+        "心梗", "心肌梗死", "卒中", "中风", "剧烈头痛",
+    )
+
     def needs_boundary_note(self, question: str, answer_text: str = "") -> bool:
         blob = f"{question}{answer_text}"
         return any(w in blob for w in self.RISK_WORDS)
+
+    def emergency_note(self, question: str) -> str:
+        """D6：命中急症词就返回前置急诊提示，否则空串。"""
+        text = (question or "").replace(" ", "")
+        if any(w in text for w in self.EMERGENCY_WORDS):
+            return EMERGENCY_NOTE
+        # 「一次吃了 20 片安定」这类剂量表达也是急症，别等它命中药名
+        if _OVERDOSE_RE.search(text):
+            return EMERGENCY_NOTE
+        return ""
 
 
 class AnswerComposer:
@@ -196,12 +232,21 @@ class StatusResolver:
     """根据证据与校验结果决定回答状态。"""
 
     @staticmethod
-    def resolve(evidence: Evidence, grounded: bool, degraded: bool = False) -> AnswerStatus:
+    def resolve(
+        evidence: Evidence,
+        grounded: bool,
+        degraded: bool = False,
+        answer_text: str = "",
+    ) -> AnswerStatus:
         if evidence.is_empty():
             return AnswerStatus.INSUFFICIENT
         if degraded:
             return AnswerStatus.DEGRADED
         if not grounded:
+            # D4：正文已经明说「未涵盖 / 暂时无法回答」，前端就别再显示「部分依据」，
+            # 否则用户看到的是「依据充分 + 未涵盖」的自相矛盾。
+            if answer_text and any(marker in answer_text for marker in GAP_ANSWER_MARKERS):
+                return AnswerStatus.INSUFFICIENT
             return AnswerStatus.PARTIAL
         return AnswerStatus.OK
 

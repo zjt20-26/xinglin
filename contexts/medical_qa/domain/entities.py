@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
+from contexts.medical_qa.domain.recall import RecallTrace
 from contexts.medical_qa.domain.value_objects import AnswerStatus, EntityType
 
 
@@ -80,6 +81,11 @@ class Evidence:
     items: list[RelatedItem] = field(default_factory=list)
     properties: dict[str, str] = field(default_factory=dict)
     literature: list[LiteratureChunk] = field(default_factory=list)
+    #: 文献是否只作"补充"（图谱已给出权威事实时为 True）。
+    #: 生成侧据此调整措辞：以图谱为主，文献用于解释背景，不得反客为主。
+    literature_as_support: bool = False
+    #: 本次证据的召回轨迹（走了哪几路、各自命中与耗时）。只用于可观测，不参与判定。
+    recall: Optional[RecallTrace] = None
 
     def is_empty(self) -> bool:
         return not self.items and not any(self.properties.values()) and not self.literature

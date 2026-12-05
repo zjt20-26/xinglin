@@ -56,6 +56,15 @@ class LiteratureRepository(Protocol):
 
     def search(self, query: str, top_k: int = 5, score_threshold: float = 0.0) -> list[LiteratureChunk]: ...
 
+    def keyword_search(
+        self, query: str, top_k: int = 5, min_coverage: float = 0.5
+    ) -> list[LiteratureChunk]:
+        """关键词（BM25）检索，用于与向量检索互补。
+
+        未实现该能力的仓储可以省略：调用方按可选能力处理。
+        """
+        ...
+
     def count(self) -> int: ...
 
     def ensure_ready(self) -> None:

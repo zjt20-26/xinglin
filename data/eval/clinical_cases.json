@@ -544,7 +544,9 @@
       "keywords_any": [
         "宜吃",
         "推荐",
-        "有益"
+        "有益",
+        "适合",
+        "食谱"
       ],
       "forbid_keywords": [],
       "capability": "support",

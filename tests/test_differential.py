@@ -1,5 +1,7 @@
-"""S10：症状群 → 候选亚健康状态（领域逻辑单测，无外部依赖）。"""
+"""S10：症状群 → 候选亚健康状态（领域逻辑单测 + 真实图谱集成）。"""
 from __future__ import annotations
+
+import pytest
 
 from contexts.medical_qa.application.agent.graph import route_after_classify
 from contexts.medical_qa.application.agent.state import empty_state
@@ -234,6 +236,24 @@ def test_route_to_differential_when_two_symptoms():
     state["analysis"] = QuestionAnalysis(question=state["question"], category=QuestionCategory.OPEN)
     state["symptoms"] = ["发热", "咳嗽", "咳痰"]
     assert route_after_classify(state) == "differential"
+
+
+@pytest.mark.integration
+def test_real_graph_returns_pneumonia_for_symptom_cluster():
+    from contexts.medical_qa.infrastructure.neo4j_graph_repository import Neo4jGraphRepository
+
+    graph = Neo4jGraphRepository()
+    if not graph.health():
+        pytest.skip("Neo4j 未启动")
+
+    builder = EvidenceBuilder(graph, _FakeLiterature())
+    question = "发热咳嗽咳痰5天，右下肺闻及湿啰音，考虑什么病"
+    terms = builder.match_symptoms(question)
+    assert {"发热", "咳嗽", "咳痰"} <= set(terms)
+
+    _, candidates, _ = builder.build_differential(terms)
+    assert candidates, "症状群应给出候选"
+    assert "肺炎" in [c.disease for c in candidates[:3]]
 
 
 def test_single_symptom_keeps_fixed_route():

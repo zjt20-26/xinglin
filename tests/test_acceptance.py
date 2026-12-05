@@ -6,6 +6,8 @@
 """
 from __future__ import annotations
 
+import os
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -19,6 +21,11 @@ DISCLAIMER = "不构成诊断"
 @pytest.fixture(scope="module")
 def client():
     with TestClient(app) as c:
+        login = c.post(
+            "/api/v1/auth/login",
+            json={"username": "consult", "password": os.environ["INIT_CONSULT_PASSWORD"]},
+        )
+        assert login.status_code == 200, login.text
         yield c
 
 

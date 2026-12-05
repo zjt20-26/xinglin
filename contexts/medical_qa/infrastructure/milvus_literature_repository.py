@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Optional, Sequence
 
 from contexts.medical_qa.domain.entities import LiteratureChunk
+from contexts.medical_qa.domain.lexical import BM25Index
 from contexts.medical_qa.infrastructure.embeddings import LocalEmbeddings, get_embeddings
 from contexts.shared.config import Settings, get_settings
 from contexts.shared.errors import IngestError, RetrievalError
@@ -47,6 +48,10 @@ class MilvusLiteratureRepository:
         self._collection = collection or self._settings.milvus_collection
         self._client = None
         self._ready = False
+        #: 词法索引（懒构建；写入后置空，下次检索重建）
+        self._lexical: Optional[BM25Index] = None
+        self._lexical_chunks: dict[str, LiteratureChunk] = {}
+        self._lexical_lock = threading.RLock()
 
     # ---------------- 生命周期 ----------------
     def _ensure_client(self):
@@ -70,6 +75,8 @@ class MilvusLiteratureRepository:
                 pass
             self._client = None
             self._ready = False
+            self._lexical = None
+            self._lexical_chunks = {}
 
     # ---------------- 结构 ----------------
     def ensure_ready(self) -> None:
@@ -149,6 +156,11 @@ class MilvusLiteratureRepository:
             client.flush(self._collection)
         except Exception as exc:
             raise IngestError("文献向量化入库失败", detail=str(exc)) from exc
+        finally:
+            # 内容变了，词法索引必须重建
+            with self._lexical_lock:
+                self._lexical = None
+                self._lexical_chunks = {}
         return written
 
     # ---------------- 检索 ----------------
@@ -186,6 +198,86 @@ class MilvusLiteratureRepository:
                     page=int(entity.get("page", 0) or 0),
                     content=str(entity.get("content", "")),
                     score=score,
+                )
+            )
+        return results
+
+    # ---------------- 词法检索 ----------------
+    def _ensure_lexical(self) -> Optional[BM25Index]:
+        """首次使用时从库中拉全部切片建 BM25 索引（进程内缓存）。"""
+        if self._lexical is not None:
+            return self._lexical
+        with self._lexical_lock:
+            if self._lexical is not None:
+                return self._lexical
+            self.ensure_ready()
+            client = self._ensure_client()
+            try:
+                rows = client.query(
+                    collection_name=self._collection,
+                    filter="",
+                    output_fields=["chunk_id", "doc_id", "title", "source", "page", "content"],
+                    limit=16384,
+                )
+            except Exception as exc:  # 词法是增强项，失败不影响向量检索
+                logger.warning("词法索引构建失败（本次跳过关键词检索）: %s", exc)
+                return None
+
+            chunks: dict[str, LiteratureChunk] = {}
+            docs: list[tuple[str, str]] = []
+            for row in rows:
+                chunk = LiteratureChunk(
+                    chunk_id=str(row.get("chunk_id", "")),
+                    doc_id=str(row.get("doc_id", "")),
+                    title=str(row.get("title", "")),
+                    source=str(row.get("source", "")),
+                    page=int(row.get("page", 0) or 0),
+                    content=str(row.get("content", "")),
+                )
+                if not chunk.chunk_id or not chunk.content:
+                    continue
+                chunks[chunk.chunk_id] = chunk
+                docs.append((chunk.chunk_id, chunk.content))
+
+            self._lexical_chunks = chunks
+            self._lexical = BM25Index(docs)
+            logger.info("词法索引就绪：%d 条切片", len(docs))
+            return self._lexical
+
+    def lexical_size(self) -> int:
+        """当前词法索引覆盖的切片数（未构建时为 0）。"""
+        return len(self._lexical_chunks)
+
+    def invalidate_lexical(self) -> None:
+        """丢弃词法索引（入库/故障排查后调用，下次检索重建）。"""
+        with self._lexical_lock:
+            self._lexical = None
+            self._lexical_chunks = {}
+
+    def keyword_search(
+        self, query: str, top_k: int = 5, min_coverage: float = 0.5
+    ) -> list[LiteratureChunk]:
+        """BM25 关键词检索（精确术语友好）。失败返回空列表，不影响向量检索。"""
+        if not (query or "").strip():
+            return []
+        index = self._ensure_lexical()
+        if index is None:
+            return []
+
+        results: list[LiteratureChunk] = []
+        for hit in index.search(query, top_k=top_k, min_coverage=min_coverage):
+            chunk = self._lexical_chunks.get(hit.chunk_id)
+            if chunk is None:
+                continue
+            results.append(
+                LiteratureChunk(
+                    chunk_id=chunk.chunk_id,
+                    doc_id=chunk.doc_id,
+                    title=chunk.title,
+                    source=chunk.source,
+                    page=chunk.page,
+                    content=chunk.content,
+                    score=round(hit.coverage, 4),   # 复用 score 字段承载词法覆盖率
                 )
             )
         return results

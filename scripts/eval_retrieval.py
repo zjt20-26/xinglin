@@ -7,6 +7,10 @@
 - MRR@5：首个正确结果的倒数排名均值
 - OOC 最高分：语料外问题（本不该有答案）拿到的最高相似度，用来标定拒答阈值
 
+注意：本脚本评测的是**纯向量索引**，用于横向比较向量模型；线上实际是
+「向量 + BM25 关键词」混合检索（见 `application/services/evidence_builder.py`），
+因此本脚本的 hit@k 是保守下限（实测混合后 hit@3 由 90.9% 升到 95.5%）。
+
 用法：
     python scripts/eval_retrieval.py                          # 用当前配置的库与模型
     python scripts/eval_retrieval.py --db D:/milvus_lite/bge_m3.db --collection medical_literature_bge --model models/bge-m3

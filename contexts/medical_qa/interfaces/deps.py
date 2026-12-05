@@ -1,26 +1,14 @@
-"""接口层依赖：访问控制（13.4）与请求限流。"""
+"""接口层依赖：请求限流（访问控制见 `api/security.py`）。"""
 from __future__ import annotations
 
 import threading
 import time
 from collections import deque
 
-from fastapi import Header, HTTPException, Request, status
+from fastapi import Request
 
 from contexts.shared.config import get_settings
-from contexts.shared.errors import InvalidQueryError
-
-
-def require_token(x_api_token: str | None = Header(default=None, alias="X-API-Token")) -> None:
-    """配置了 API_ACCESS_TOKEN 时校验请求头；未配置则跳过（本地/内网模式）。"""
-    expected = get_settings().api_access_token
-    if not expected:
-        return
-    if not x_api_token or x_api_token != expected:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail={"code": "UNAUTHORIZED", "message": "访问凭证无效"},
-        )
+from contexts.shared.errors import RateLimitedError
 
 
 class RateLimiter:
@@ -39,7 +27,7 @@ class RateLimiter:
             while bucket and bucket[0] < window_start:
                 bucket.popleft()
             if len(bucket) >= self.limit:
-                raise InvalidQueryError("请求过于频繁", user_message="请求过于频繁，请稍后再试。")
+                raise RateLimitedError(detail="请求过于频繁")
             bucket.append(now)
 
 

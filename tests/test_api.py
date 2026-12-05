@@ -1,6 +1,8 @@
 """S7：接口层测试（TestClient，需 Neo4j + 文献库 + LLM）。"""
 from __future__ import annotations
 
+import os
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -10,9 +12,20 @@ from contexts.shared.config import reset_settings_cache
 pytestmark = pytest.mark.integration
 
 
+def _login(client, username: str = "consult") -> None:
+    password = {
+        "consult": os.environ["INIT_CONSULT_PASSWORD"],
+        "admin": os.environ["INIT_ADMIN_PASSWORD"],
+        "maint": os.environ["INIT_MAINT_PASSWORD"],
+    }[username]
+    r = client.post("/api/v1/auth/login", json={"username": username, "password": password})
+    assert r.status_code == 200, r.text
+
+
 @pytest.fixture(scope="module")
 def client():
     with TestClient(app) as c:
+        _login(c, "consult")
         yield c
 
 
@@ -83,8 +96,14 @@ def test_unknown_route_404(client):
     assert client.get("/api/v1/nope").status_code == 404
 
 
-def test_stats(client):
+def test_stats_requires_admin(client):
+    """咨询人员不能看后台统计（13.4 / RBAC）。"""
     r = client.get("/api/v1/admin/stats")
+    assert r.status_code == 403
+
+
+def test_stats(admin_client):
+    r = admin_client.get("/api/v1/admin/stats")
     assert r.status_code == 200
     body = r.json()
     assert body["literature_chunks"] > 0
@@ -126,6 +145,7 @@ def test_internal_error_hidden(monkeypatch):
     monkeypatch.setattr(type(real), "require_ready", lambda self: None)
 
     with TestClient(create_app(), raise_server_exceptions=False) as c:
+        _login(c)
         r = c.post("/api/v1/ask", json={"question": "感冒有哪些症状"})
         assert r.status_code == 500
         body = r.json()

@@ -27,6 +27,38 @@ class AppError(Exception):
         return {"code": self.code, "message": self.user_message}
 
 
+class AuthenticationError(AppError):
+    """未登录或会话失效。"""
+
+    code = "UNAUTHENTICATED"
+    user_message = "请先登录后再使用。"
+    http_status = 401
+
+
+class InvalidCredentialsError(AppError):
+    """用户名或密码错误（不区分"用户不存在"与"密码错"，避免枚举账号）。"""
+
+    code = "INVALID_CREDENTIALS"
+    user_message = "用户名或密码不正确。"
+    http_status = 401
+
+
+class PermissionDeniedError(AppError):
+    """已登录但角色不具备该权限。"""
+
+    code = "FORBIDDEN"
+    user_message = "当前账号无权访问该功能。"
+    http_status = 403
+
+
+class RateLimitedError(AppError):
+    """请求过于频繁。"""
+
+    code = "TOO_MANY_REQUESTS"
+    user_message = "请求过于频繁，请稍后再试。"
+    http_status = 429
+
+
 class InvalidQueryError(AppError):
     """非法查询（写库、注入、越权指令等），直接拒绝执行。"""
 
@@ -41,6 +73,14 @@ class InvalidQuestionError(AppError):
     code = "INVALID_QUESTION"
     user_message = "请提供具体的问题内容。"
     http_status = 400
+
+
+class NotFoundError(AppError):
+    """资源不存在（会话记录、上传文件等）。"""
+
+    code = "NOT_FOUND"
+    user_message = "请求的内容不存在或已被删除。"
+    http_status = 404
 
 
 class DependencyUnavailableError(AppError):

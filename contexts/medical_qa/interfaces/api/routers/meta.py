@@ -1,9 +1,10 @@
 """元信息路由：问答能力目录与服务信息（咨询人员只读，不含管理能力）。"""
 from __future__ import annotations
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 
 from contexts.medical_qa.application.services.capabilities import build_capabilities
+from contexts.medical_qa.interfaces.api.security import require_permission
 from contexts.medical_qa.interfaces.api.schemas import CapabilitiesResponse, IntentCapabilityOut
 from contexts.medical_qa.interfaces.container import get_container
 from contexts.shared.logging import get_logger
@@ -34,6 +35,7 @@ def _knowledge_summary() -> dict:
     "/capabilities",
     response_model=CapabilitiesResponse,
     summary="问答能力目录（18 类固定问答 + 示例问法）",
+    dependencies=[Depends(require_permission("capabilities"))],
 )
 def capabilities() -> CapabilitiesResponse:
     payload = build_capabilities(_knowledge_summary())

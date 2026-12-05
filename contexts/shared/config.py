@@ -58,6 +58,25 @@ class Settings(BaseSettings):
     # ---------- 检索 ----------
     retrieval_top_k: int = Field(default=5, validation_alias="RETRIEVAL_TOP_K")
     retrieval_min_score: float = Field(default=0.55, validation_alias="RETRIEVAL_MIN_SCORE")
+    #: 关键词检索开关与覆盖率门槛（BM25 命中词 IDF 占查询词 IDF 的比重）
+    retrieval_keyword_enabled: bool = Field(
+        default=True, validation_alias="RETRIEVAL_KEYWORD_ENABLED"
+    )
+    retrieval_keyword_min_coverage: float = Field(
+        default=0.5, validation_alias="RETRIEVAL_KEYWORD_MIN_COVERAGE"
+    )
+    #: 无实体锚点（图谱没识别出主体）时的"孤证"门槛：
+    #: 只召回 1 条且相似度低于此值，视为不足以支撑回答，按"没有依据"处理。
+    #: 目的是挡住"域外问题恰好捡到一句含关键词的片段就编出一段答案"。
+    retrieval_single_hit_min_score: float = Field(
+        default=0.70, validation_alias="RETRIEVAL_SINGLE_HIT_MIN_SCORE"
+    )
+    #: 实体一致性校验（D7）：文献片段里没有出现问题主体（或其别名/剂型变体）就丢弃，
+    #: 避免「痛风用药」被一篇迷走神经刺激的论文当作依据。
+    retrieval_entity_check: bool = Field(default=True, validation_alias="RETRIEVAL_ENTITY_CHECK")
+    #: 依据校验不通过后的最大修订轮次（ReAct：verify 审核 → revise 重写/补检索 → 再审核）。
+    #: 上限存在的意义是防止模型在"证据本身不足"的问题上空转，默认 5 轮。
+    react_max_rounds: int = Field(default=5, validation_alias="REACT_MAX_ROUNDS")
     graph_max_items: int = Field(default=20, validation_alias="GRAPH_MAX_ITEMS")
 
     # ---------- 缓存 ----------
@@ -67,6 +86,27 @@ class Settings(BaseSettings):
     # ---------- 接口安全 ----------
     api_access_token: str = Field(default="", validation_alias="API_ACCESS_TOKEN")
     rate_limit_per_minute: int = Field(default=60, validation_alias="RATE_LIMIT_PER_MINUTE")
+
+    # ---------- 登录与会话 ----------
+    #: 账号库（JSON）与会话签名密钥目录；默认放 data/security/，不入版本库
+    security_dir: str = Field(default="data/security", validation_alias="SECURITY_DIR")
+    #: 问答活动（会话与提问流水）目录；按账号一个 JSON 文件，不入版本库
+    activity_dir: str = Field(default="data/activity", validation_alias="ACTIVITY_DIR")
+    #: 运营指标（访问/提问/赞踩/异常）目录，不入版本库
+    metrics_dir: str = Field(default="data/metrics", validation_alias="METRICS_DIR")
+    #: 权限审计（知识上传/修改/删除）目录，不入版本库
+    audit_dir: str = Field(default="data/audit", validation_alias="AUDIT_DIR")
+    #: 资料缺口（问题归集）目录，不入版本库
+    gap_dir: str = Field(default="data/gaps", validation_alias="GAP_DIR")
+    session_cookie: str = Field(default="xl_session", validation_alias="SESSION_COOKIE")
+    session_ttl_hours: int = Field(default=8, validation_alias="SESSION_TTL_HOURS")
+    login_rate_limit: int = Field(default=20, validation_alias="LOGIN_RATE_LIMIT")
+    #: 留空则首次启动自动生成并写入 data/security/secret.key
+    auth_secret: str = Field(default="", validation_alias="AUTH_SECRET")
+    #: 首次建库时三个内置账号的初始密码（只在创建账号时使用）
+    init_consult_password: str = Field(default="Consult@2026", validation_alias="INIT_CONSULT_PASSWORD")
+    init_admin_password: str = Field(default="Admin@2026", validation_alias="INIT_ADMIN_PASSWORD")
+    init_maint_password: str = Field(default="Maint@2026", validation_alias="INIT_MAINT_PASSWORD")
 
     # ---------- 服务监听 ----------
     api_host: str = Field(default="127.0.0.1", validation_alias="API_HOST")
@@ -91,6 +131,44 @@ class Settings(BaseSettings):
         """milvus-lite 的 uri 为本地 .db 文件路径。"""
         p = Path(self.milvus_db_path)
         return str(p if p.is_absolute() else (PROJECT_ROOT / p).resolve())
+
+    @property
+    def security_path(self) -> Path:
+        p = Path(self.security_dir)
+        return p if p.is_absolute() else (PROJECT_ROOT / p).resolve()
+
+    @property
+    def activity_path(self) -> Path:
+        p = Path(self.activity_dir)
+        return p if p.is_absolute() else (PROJECT_ROOT / p).resolve()
+
+    @property
+    def metrics_path(self) -> Path:
+        p = Path(self.metrics_dir)
+        return p if p.is_absolute() else (PROJECT_ROOT / p).resolve()
+
+    @property
+    def audit_path(self) -> Path:
+        p = Path(self.audit_dir)
+        return p if p.is_absolute() else (PROJECT_ROOT / p).resolve()
+
+    @property
+    def gap_path(self) -> Path:
+        p = Path(self.gap_dir)
+        return p if p.is_absolute() else (PROJECT_ROOT / p).resolve()
+
+    @property
+    def users_file(self) -> Path:
+        return self.security_path / "users.json"
+
+    @property
+    def secret_file(self) -> Path:
+        return self.security_path / "secret.key"
+
+    @property
+    def cookie_secure(self) -> bool:
+        """生产环境（HTTPS）下会话 Cookie 加 Secure，开发环境不加，否则 http 下登录不生效。"""
+        return self.is_production
 
     def safe_summary(self) -> dict:
         """用于日志/健康检查，绝不包含密钥（ACC-030）。"""

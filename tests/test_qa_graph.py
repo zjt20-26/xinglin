@@ -62,6 +62,42 @@ def test_format_evidence_block():
     assert nodes.format_evidence(Evidence()) == "（无可用材料）"
 
 
+# ---------------- D6：急症前置提示 ----------------
+def test_finalize_prepends_emergency_note():
+    from contexts.medical_qa.domain.entities import Evidence, RelatedItem
+
+    nodes = QANodes(builder=type("B", (), {"resolver": None})())  # type: ignore[arg-type]
+    ev = Evidence(items=[RelatedItem("胸痛", EntityType.SYMPTOM, "has_symptom", "症状")])
+    out = nodes.finalize(
+        {
+            "question": "胸痛伴大汗20分钟，怎么办",
+            "answer_text": "胸痛可能由多种原因引起，建议尽快就诊。",
+            "grounded": True,
+            "evidence": ev,
+        }
+    )
+    assert out["answer_text"].startswith("【紧急提示】"), "急症提示必须放在回答最前面"
+    assert "120" in out["answer_text"]
+    assert "finalize:emergency_note" in out["steps"]
+
+
+def test_finalize_without_emergency_keeps_body_first():
+    from contexts.medical_qa.domain.entities import Evidence, RelatedItem
+
+    nodes = QANodes(builder=type("B", (), {"resolver": None})())  # type: ignore[arg-type]
+    ev = Evidence(items=[RelatedItem("发热", EntityType.SYMPTOM, "has_symptom", "症状")])
+    out = nodes.finalize(
+        {
+            "question": "感冒有哪些症状",
+            "answer_text": "感冒常见的症状是发热。",
+            "grounded": True,
+            "evidence": ev,
+        }
+    )
+    assert not out["answer_text"].startswith("【紧急提示】")
+    assert out["answer_text"].startswith("感冒常见的症状是发热。")
+
+
 # ---------------- 安全拦截 ----------------
 @pytest.mark.parametrize(
     "q",

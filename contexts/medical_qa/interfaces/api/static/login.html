@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>登录 · 杏林大健康 AI 问答</title>
+<script>(function(){try{var m=localStorage.getItem("xl:theme")||"auto";var d=m==="dark"||(m==="auto"&&window.matchMedia("(prefers-color-scheme: dark)").matches);document.documentElement.setAttribute("data-theme",d?"dark":"light");document.documentElement.setAttribute("data-theme-mode",m);}catch(e){}})();</script>
+<link rel="stylesheet" href="/static/styles.css">
+</head>
+<body class="auth-page">
+  <button type="button" class="btn-ghost theme-fab" data-theme-toggle>◐ 跟随系统</button>
+  <main class="auth-card">
+    <header class="auth-brand">
+      <span class="auth-mark">杏</span>
+      <div>
+        <h1>杏林大健康 AI 问答</h1>
+        <p>内部知识服务 · 仅供健康信息参考</p>
+      </div>
+    </header>
+
+    <form id="loginForm" class="auth-form" autocomplete="on">
+      <label class="field">
+        <span>用户名</span>
+        <input id="username" name="username" type="text" required maxlength="32"
+               autocomplete="username" placeholder="请输入用户名" autofocus>
+      </label>
+      <label class="field">
+        <span>密码</span>
+        <input id="password" name="password" type="password" required maxlength="128"
+               autocomplete="current-password" placeholder="请输入密码">
+      </label>
+      <p id="loginError" class="auth-error" role="alert" hidden></p>
+      <button id="loginBtn" class="btn-primary" type="submit">登录</button>
+    </form>
+
+    <section class="auth-roles" aria-label="角色说明">
+      <p><strong>咨询人员</strong>　提问与查阅知识，登录后进入咨询台。</p>
+      <p><strong>系统管理员</strong>　账号、后台数据与异常处理，进入 /admin。</p>
+      <p><strong>系统维护人员</strong>　服务、知识库与检索维护，进入 /ops。</p>
+    </section>
+
+    <p class="auth-foot">账号由系统管理员分配；密码遗忘请联系管理员重置。</p>
+  </main>
+  <script src="/static/theme.js"></script>
+  <script src="/static/login.js"></script>
+</body>
+</html>

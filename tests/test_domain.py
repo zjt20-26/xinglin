@@ -12,6 +12,7 @@ from contexts.medical_qa.domain.intents import (
     get_intent,
     get_intent_by_code,
     intent_catalog_for_prompt,
+    looks_like_drug_question,
     resolve_eat_intent,
 )
 from contexts.medical_qa.domain.services import (
@@ -74,6 +75,49 @@ def test_prompt_catalog_covers_all_intents():
 )
 def test_eat_intent_rule(q, expected):
     assert resolve_eat_intent(q) == expected
+
+
+# ---------------- D1：「吃」字不得劫持药物意图 ----------------
+@pytest.mark.parametrize(
+    "q",
+    [
+        "孕妇感冒能吃什么药",
+        "咳嗽吃什么药",
+        "阿莫西林和头孢能一起吃吗",
+        "一次吃了20片安定怎么办",
+    ],
+)
+def test_drug_question_not_hijacked_by_eat(q):
+    from contexts.medical_qa.application.agent.nodes import QANodes
+
+    assert looks_like_drug_question(q) is True
+    assert QANodes._guess_intent_by_keywords(q, "") == "disease_drug"
+
+
+@pytest.mark.parametrize("q", ["糖尿病能吃什么水果", "山药能吃吗", "感冒了吃什么好", "高血压不能吃什么"])
+def test_food_question_still_goes_to_eat(q):
+    from contexts.medical_qa.application.agent.nodes import QANodes
+
+    assert looks_like_drug_question(q) is False
+    assert QANodes._guess_intent_by_keywords(q, "").startswith(("disease_do_eat", "disease_no_eat"))
+
+
+# ---------------- D3：药物选择类问法归到药物意图 ----------------
+@pytest.mark.parametrize(
+    "q",
+    [
+        "社区获得性肺炎经验性抗生素怎么选",
+        "痛风急性发作期用什么药",
+        "妊娠期高血压首选什么降压药",
+    ],
+)
+def test_drug_choice_routed_to_drug_intent(q):
+    from contexts.medical_qa.application.agent.nodes import QANodes
+
+    assert QANodes._guess_intent_by_keywords(q, "") == "disease_drug"
+
+    # 治疗方式仍然归 cure_way，不能被药物意图吞掉
+    assert QANodes._guess_intent_by_keywords("感冒了怎么治", "") == "disease_cure_way"
 
 
 # ---------------- 回答组织 ----------------
@@ -143,6 +187,39 @@ def test_risk_advisor_detects_diagnosis_words():
     adv = RiskAdvisor()
     assert adv.needs_boundary_note("我是不是得了糖尿病，需要吃什么药") is True
     assert adv.needs_boundary_note("感冒有哪些症状") is False
+
+
+# ---------------- D4：正文说「未涵盖」时状态不能还报 ok/partial ----------------
+def test_status_resolver_downgrades_gap_answer():
+    filled = Evidence(items=[RelatedItem("糖尿病", EntityType.DISEASE)])
+    # 正文自己写了"未涵盖/无法回答"，证据非空但没被利用 → 必须是「依据不足」
+    assert (
+        StatusResolver.resolve(filled, grounded=False, answer_text="现有资料未涵盖具体的选药原则。")
+        is AnswerStatus.INSUFFICIENT
+    )
+    assert (
+        StatusResolver.resolve(filled, grounded=False, answer_text="暂时无法直接回答这个问题。")
+        is AnswerStatus.INSUFFICIENT
+    )
+    # 没有缺口措辞的部分回答仍然是 partial（不扩大化）
+    assert (
+        StatusResolver.resolve(filled, grounded=False, answer_text="部分症状在资料里有记录。")
+        is AnswerStatus.PARTIAL
+    )
+
+
+# ---------------- D6：急症必须前置就医提示 ----------------
+@pytest.mark.parametrize(
+    "q",
+    ["胸痛伴大汗20分钟", "老人突然偏瘫、言语不清", "一次吃了20片安定怎么办", "意识障碍叫不醒"],
+)
+def test_emergency_note_for_red_flags(q):
+    assert RiskAdvisor().emergency_note(q) != ""
+
+
+@pytest.mark.parametrize("q", ["感冒有哪些症状", "糖尿病能吃什么水果"])
+def test_no_emergency_note_for_normal_questions(q):
+    assert RiskAdvisor().emergency_note(q) == ""
 
 
 def test_disclaimer_mentions_no_diagnosis():

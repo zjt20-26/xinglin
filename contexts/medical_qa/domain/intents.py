@@ -7,6 +7,7 @@
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Optional
@@ -184,8 +185,14 @@ INTENTS: dict[str, Intent] = {
     "disease_drug": Intent(
         code="15", key="disease_drug", name="亚健康状态—保健品",
         subject_type=D, target_type=DR, direction=Direction.OUT, relation="recommand_drug",
-        keywords=("保健品", "吃什么保健品", "用什么保健品", "营养补充"),
-        description="查询某种亚健康状态/疾病相关的保健品",
+        # 药物选择类问法（D3）：「用什么药 / 抗生素怎么选」必须落到药物意图，
+        # 不能被 disease_cure_way 的「怎么治」吞掉，也不能被「吃」字带进饮食意图。
+        keywords=(
+            "保健品", "吃什么保健品", "用什么保健品", "营养补充",
+            "吃什么药", "用什么药", "用点什么药", "选什么药", "怎么选药", "首选什么药",
+            "抗生素", "消炎药", "降压药", "降糖药", "止痛药", "退烧药",
+        ),
+        description="查询某种亚健康状态/疾病相关的保健品或推荐药物（含「用什么药」类问法）",
     ),
     "drug_disease": Intent(
         code="16", key="drug_disease", name="保健品—亚健康状态",
@@ -259,8 +266,49 @@ LIMIT_KEYWORDS: tuple[str, ...] = (
     "不能吃", "不可以吃", "忌吃", "禁忌", "不适合吃", "避免", "少吃", "忌口", "禁止", "不能食用",
 )
 
+#: 饮食类意图（D1）：判定为药物问题后，这些意图不再参与关键词打分
+EAT_INTENT_KEYS: tuple[str, ...] = (
+    "disease_do_eat",
+    "disease_no_eat",
+    "food_disease_limit",
+    "food_disease_recommend",
+)
+
 
 def resolve_eat_intent(question: str) -> str:
     """业务规则 10.1：含限制语义 → 忌吃；否则 → 宜吃。"""
     text = question.replace(" ", "")
     return "disease_no_eat" if any(k in text for k in LIMIT_KEYWORDS) else "disease_do_eat"
+
+
+#: 药物 / 用药信号词（D1）。命中这些词时，「吃」字不得把问题劫持成饮食意图：
+#: 「孕妇感冒能吃什么药」是药物问题，「一次吃了 20 片安定」是药物过量，都不是忌口。
+DRUG_SIGNALS: tuple[str, ...] = (
+    "吃什么药", "用什么药", "用点什么药", "哪类药", "选什么药", "怎么选药", "首选什么药",
+    "保健品", "抗生素", "消炎药", "止痛药", "退烧药", "降压药", "降糖药", "安眠药",
+    "中药", "西药", "服药", "用药", "停药", "剂量", "过量", "中毒", "药片", "胶囊",
+    "注射液", "处方", "药物",
+)
+
+#: 常见药名后缀（检测不到「药」字时的兜底，如「阿莫西林和头孢能一起吃吗」）
+DRUG_SUFFIXES: tuple[str, ...] = (
+    "霉素", "西林", "头孢", "沙星", "洛尔", "地平", "他汀", "拉唑", "替丁", "西泮", "唑仑", "单抗",
+)
+
+#: 含「药」字但其实是食品/膳食的复合词，判药物前先剔除，避免「山药」被当药
+FOOD_WITH_DRUG_CHAR: tuple[str, ...] = ("山药", "药膳", "芍药", "药食同源", "药豆")
+
+#: 「一次吃了 20 片」「一天 3 粒」这类过量/剂量表达
+_DOSAGE_RE = re.compile(r"\d+\s*(片|粒|颗|袋|支|ml|毫升)", re.IGNORECASE)
+
+
+def looks_like_drug_question(question: str) -> bool:
+    """问题是不是在问药物（D1）。先剔掉「山药/药膳」这类食品词，再查药物信号。"""
+    text = (question or "").replace(" ", "")
+    for word in FOOD_WITH_DRUG_CHAR:
+        text = text.replace(word, "")
+    if any(k in text for k in DRUG_SIGNALS):
+        return True
+    if any(k in text for k in DRUG_SUFFIXES):
+        return True
+    return bool(_DOSAGE_RE.search(text))
